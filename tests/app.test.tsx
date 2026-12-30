@@ -86,7 +86,12 @@ beforeEach(() => {
     token: "secret",
     player: "http://127.0.0.1:9993",
   };
-  actions = { load: prefs, restore: account, pick: stream };
+  actions = {
+    load: prefs,
+    restore: account,
+    pick: stream,
+    playerSession: { active: false, login: null, open: false },
+  };
   calls = [];
   vi.stubGlobal(
     "fetch",
@@ -498,4 +503,137 @@ it("accepts only the current player origin, validates messages and restores soun
     origin,
   );
   expect(screen.getByTitle("Twitch video player")).toBe(frame);
+});
+
+it("recognizes an existing player profile without sending discovery credentials to the embed", async () => {
+  actions.playerSession = { active: true, login: "ALICE", open: false };
+  await start();
+  expect(screen.queryByText("Sign in to player")).toBeNull();
+  await press("Settings");
+  expect(screen.getByText("Twitch session detected for ALICE.")).toBeTruthy();
+  actions.playerSignIn = { active: true, login: "ALICE", open: true };
+  await press("Manage player account");
+  expect(requests("playerSignIn")).toEqual([{ action: "playerSignIn" }]);
+  actions.playerSession = { active: true, login: null, open: false };
+  await advance(2000);
+  expect(screen.getByText("Twitch session detected.")).toBeTruthy();
+  await press("Disconnect");
+  expect(screen.queryByText("Twitch player")).toBeNull();
+  await act(async () => {
+    fireEvent.focus(window);
+  });
+  expect(requests("playerSession")).toHaveLength(2);
+});
+
+it("reloads the same channel when Twitch signs in, retains volume and reports mismatched logins", async () => {
+  await start();
+  await press("Shuffle");
+  const first = screen.getByTitle("Twitch video player");
+  await shortcut("m");
+  const opening = deferred();
+  actions.playerSignIn = opening.run;
+  await press("Sign in to player");
+  expect(button("Opening Twitch…").disabled).toBe(true);
+  await act(async () => {
+    fireEvent.focus(window);
+  });
+  expect(requests("playerSession")).toHaveLength(1);
+  await opening.finish({ active: false, login: null, open: true });
+  expect(button("Return to Twitch")).toBeTruthy();
+  actions.playerSession = { active: true, login: "bob", open: false };
+  await advance(2000);
+  expect(screen.getByText(/profile shows bob/)).toBeTruthy();
+  const replacement = screen.getByTitle(
+    "Twitch video player",
+  ) as HTMLIFrameElement;
+  expect(replacement).not.toBe(first);
+  const sent = vi.spyOn(replacement.contentWindow!, "postMessage");
+  fireEvent(
+    window,
+    new MessageEvent("message", {
+      origin: window.desktop.player,
+      source: replacement.contentWindow,
+      data: { type: "ready" },
+    }),
+  );
+  expect(sent).toHaveBeenCalledExactlyOnceWith(
+    { type: "tune", channel: "streamer", volume: 50, muted: true },
+    window.desktop.player,
+  );
+  await advance(4000);
+  expect(requests("playerSession")).toHaveLength(2);
+  await press("Dismiss");
+  expect(screen.queryByText(/profile shows bob/)).toBeNull();
+  await act(async () => {
+    fireEvent.focus(window);
+  });
+  expect(screen.getByTitle("Twitch video player")).toBe(replacement);
+  actions.playerSession = { active: true, login: "alice", open: false };
+  await act(async () => {
+    fireEvent.focus(window);
+  });
+  expect(screen.getByTitle("Twitch video player")).not.toBe(replacement);
+  expect(requests("pick")).toHaveLength(1);
+  expect(screen.queryByText(/profile shows/)).toBeNull();
+});
+
+it("prioritizes player sign-in over an in-flight focus check", async () => {
+  await start();
+  const slow = deferred();
+  actions.playerSession = slow.run;
+  await act(async () => {
+    fireEvent.focus(window);
+  });
+  actions.playerSignIn = { active: false, login: null, open: true };
+  await press("Sign in to player");
+  await slow.finish({ active: false, login: null, open: false });
+  expect(button("Return to Twitch")).toBeTruthy();
+});
+
+it("recovers from unavailable player profile checks and sign-in errors", async () => {
+  actions.playerSession = rejected("Profile unavailable");
+  actions.playerSignIn = rejected("Window unavailable");
+  await start();
+  expect(screen.getByText("Profile unavailable")).toBeTruthy();
+  await press("Sign in to player");
+  expect(screen.getByText("Window unavailable")).toBeTruthy();
+  actions.playerSignIn = { active: false, login: null, open: true };
+  await press("Sign in to player");
+  actions.playerSession = { active: false, login: null, open: false };
+  await advance(2000);
+  expect(button("Sign in to player")).toBeTruthy();
+  expect(screen.queryByText("Window unavailable")).toBeNull();
+});
+
+it.each([200, 400])(
+  "ignores profile and account responses after disconnect (%i)",
+  async (status) => {
+    const profile = deferred(),
+      validation = deferred();
+    actions.playerSession = profile.run;
+    actions.account = validation.run;
+    await start();
+    await press("Settings");
+    expect(screen.getByText("Checking the player profile…")).toBeTruthy();
+    await advance(45 * 60000);
+    await press("Disconnect");
+    await profile.finish(
+      status === 200 ? { active: true, login: "bob", open: false } : "late",
+      status,
+    );
+    await validation.finish(status === 200 ? account : "late", status);
+    expect(screen.queryByText(/late|bob|alice/)).toBeNull();
+    expect(button("Connect Twitch").disabled).toBe(false);
+  },
+);
+
+it("removes a stale discovery identity and retries validation without clearing the profile", async () => {
+  actions.account = rejected("Offline");
+  await start();
+  await advance(45 * 60000);
+  expect(screen.queryByText("alice")).toBeNull();
+  actions.account = account;
+  await press("Retry connection");
+  expect(button("alice")).toBeTruthy();
+  expect(requests("disconnect")).toHaveLength(0);
 });

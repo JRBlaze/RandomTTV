@@ -22,6 +22,8 @@ enum Command {
         code: String,
     },
     Poll,
+    PlayerSession,
+    PlayerSignIn,
     Disconnect,
     Search {
         query: String,
@@ -40,7 +42,22 @@ enum Command {
     },
 }
 
+#[derive(serde::Serialize, Debug, Default, PartialEq)]
+pub struct PlayerSession {
+    pub active: bool,
+    pub login: Option<String>,
+    pub open: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum PlayerAction {
+    Inspect,
+    SignIn,
+    Clear,
+}
+
 pub trait Native: Send + Sync + 'static {
+    fn player(&self, action: PlayerAction) -> Result<PlayerSession, String>;
     fn open(&self, url: String) -> Result<(), String>;
     fn update(
         &self,
@@ -50,7 +67,8 @@ pub trait Native: Send + Sync + 'static {
 
 struct App<N> {
     dir: PathBuf,
-    native: N,
+    native: Arc<N>,
+    profile: Mutex<()>,
     twitch: Twitch,
     deck: Mutex<Deck>,
     writing: Mutex<()>,
@@ -60,7 +78,8 @@ struct App<N> {
 pub fn router<N: Native>(dir: PathBuf, native: N, twitch: Twitch) -> Router {
     let state = Arc::new(App {
         dir,
-        native,
+        native: Arc::new(native),
+        profile: Mutex::default(),
         twitch,
         deck: Mutex::default(),
         writing: Mutex::default(),
@@ -82,6 +101,15 @@ async fn handle<N: Native>(
 }
 
 impl<N: Native> App<N> {
+    async fn player(&self, action: PlayerAction) -> Result<PlayerSession, String> {
+        // WebView2 profile queries cannot run on the GUI thread.
+        let _guard = self.profile.lock().await;
+        let host = self.native.clone();
+        tokio::task::spawn_blocking(move || host.player(action))
+            .await
+            .unwrap_or(Err("Could not access the Twitch player profile.".into()))
+    }
+
     async fn execute(&self, cmd: Command) -> Result<Value, String> {
         let twitch = &self.twitch;
         let dir = self.dir.clone();
@@ -102,11 +130,14 @@ impl<N: Native> App<N> {
             Command::Account => json!(twitch.account().await?),
             Command::Begin => json!(twitch.begin(BUNDLED_CLIENT_ID).await?),
             Command::Poll => json!(twitch.poll().await?),
+            Command::PlayerSession => json!(self.player(PlayerAction::Inspect).await?),
+            Command::PlayerSignIn => json!(self.player(PlayerAction::SignIn).await?),
             Command::Disconnect => {
-                let disconnected = twitch.disconnect().await;
+                let (disconnected, cleared) =
+                    tokio::join!(twitch.disconnect(), self.player(PlayerAction::Clear));
                 // Forget cached channels even if the OS could not delete the saved credential.
                 *self.deck.lock().await = Deck::default();
-                return disconnected.map(|()| Value::Null);
+                return disconnected.and(cleared).map(|_| Value::Null);
             }
             Command::Activate { code } => {
                 if code.is_empty()
@@ -180,8 +211,20 @@ mod tests {
     use tokio::net::TcpListener;
     use tower::ServiceExt;
 
-    struct TestHost;
+    #[derive(Default)]
+    struct TestHost {
+        fail_profile: bool,
+    }
     impl Native for TestHost {
+        fn player(&self, action: PlayerAction) -> Result<PlayerSession, String> {
+            if self.fail_profile {
+                return Err("Player unavailable.".into());
+            }
+            Ok(PlayerSession {
+                open: action == PlayerAction::SignIn,
+                ..Default::default()
+            })
+        }
         fn open(&self, url: String) -> Result<(), String> {
             if url.ends_with("unavailable") {
                 return Err("Browser unavailable.".into());
@@ -213,14 +256,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn profile_errors_are_visible_including_during_disconnect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(
+            tmp.path().to_owned(),
+            TestHost { fail_profile: true },
+            Twitch::for_testing("http://127.0.0.1:0"),
+        );
+        for action in ["playerSignIn", "playerSession", "disconnect"] {
+            assert_eq!(
+                call(&app, json!({"action": action}), 400).await,
+                "Player unavailable."
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn routes() {
         let tmp = tempfile::tempdir().unwrap();
         let app = router(
             tmp.path().to_owned(),
-            TestHost,
+            TestHost::default(),
             Twitch::for_testing("http://127.0.0.1:0"),
         );
         let mut prefs = call(&app, json!({"action":"load"}), 200).await;
+        for (action, open) in [("playerSession", false), ("playerSignIn", true)] {
+            assert_eq!(
+                call(&app, json!({"action":action}), 200).await,
+                json!({"active":false,"open":open,"login":null})
+            );
+        }
         prefs["volume"] = json!(31);
         call(&app, json!({"action":"save","settings":prefs}), 200).await;
         assert_eq!(
@@ -325,7 +390,7 @@ mod tests {
         let twitch = Twitch::for_testing(&format!("http://{}", listener.local_addr().unwrap()));
         let server = tokio::spawn(axum::serve(listener, mock).into_future());
         let tmp = tempfile::tempdir().unwrap();
-        let app = router(tmp.path().to_owned(), TestHost, twitch);
+        let app = router(tmp.path().to_owned(), TestHost::default(), twitch);
         assert!(call(&app, json!({"action":"restore"}), 200).await.is_null());
         let challenge = call(&app, json!({"action":"begin"}), 200).await;
         assert_eq!(challenge["userCode"], "A-1");

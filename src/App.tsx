@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { usePlayerProfile } from "./PlayerProfile";
 import {
   ArrowDown,
   ArrowUp,
@@ -75,6 +82,7 @@ function Workspace({ initial }: { initial: Preferences }) {
   const [settings, show] = useState(false);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const [account, identify] = useState<Account | null>(null);
+  const validation = useRef(0);
   const [device, pending] = useState<Device>();
   const [auth, busy] = useState(true);
   const [authIssue, authFail] = useState("");
@@ -82,6 +90,15 @@ function Workspace({ initial }: { initial: Preferences }) {
   const [state, playback] = useState("");
   const frame = useRef<HTMLIFrameElement>(null);
   const [ready, listening] = useState(false);
+  const [generation, recreate] = useState(0);
+  const refreshPlayer = useCallback(() => {
+    if (frame.current) {
+      listening(false);
+      playback("loading");
+      recreate((n) => n + 1);
+    }
+  }, []);
+  const player = usePlayerProfile(account?.login, refreshPlayer);
   const [finding, searching] = useState(false);
   const [issue, report] = useState("");
   const current = useRef<AbortController | null>(null);
@@ -199,6 +216,7 @@ function Workspace({ initial }: { initial: Preferences }) {
   }
   async function connect() {
     if (device || auth) return;
+    validation.current++;
     busy(true);
     authFail("");
     try {
@@ -213,6 +231,7 @@ function Workspace({ initial }: { initial: Preferences }) {
     }
   }
   async function disconnect() {
+    validation.current++;
     stop();
     queued.current = null;
     pending(undefined);
@@ -231,24 +250,30 @@ function Workspace({ initial }: { initial: Preferences }) {
       busy(false);
     }
   }
-  useEffect(() => {
-    const validate = async (initial: boolean) => {
-      try {
-        const value = await request(initial ? "restore" : "account", undefined);
-        identify(value);
-        if (value) authFail("");
-      } catch (e) {
+  async function validate(initial: boolean) {
+    const attempt = ++validation.current;
+    try {
+      const value = await request(initial ? "restore" : "account", undefined);
+      if (validation.current !== attempt) return;
+      identify(value);
+      authFail("");
+    } catch (e) {
+      if (validation.current === attempt) {
+        identify(null);
         authFail(message(e));
-      } finally {
-        busy(false);
       }
-    };
+    } finally {
+      if (validation.current === attempt) busy(false);
+    }
+  }
+  useEffect(() => {
     void validate(true);
     void check();
     const session = setInterval(() => void validate(false), 45 * 60 * 1000);
     const updates = setInterval(() => void check(), 6 * 3600 * 1000);
     return () => {
       clearInterval(session);
+      validation.current++;
       clearInterval(updates);
       current.current?.abort();
     };
@@ -418,9 +443,21 @@ function Workspace({ initial }: { initial: Preferences }) {
       {authIssue && (
         <div className="notice" role="alert">
           {authIssue}
+          {!device && (
+            <button
+              disabled={auth}
+              onClick={() => {
+                busy(true);
+                void validate(false);
+              }}
+            >
+              Retry connection
+            </button>
+          )}
           <button onClick={() => void disconnect()}>Reset sign-in</button>
         </div>
       )}
+      {!settings && player.prompt}
       {saveError && (
         <div className="notice" role="alert">
           {saveError}
@@ -432,6 +469,7 @@ function Workspace({ initial }: { initial: Preferences }) {
           <div className="stage">
             {channel ? (
               <iframe
+                key={generation}
                 ref={frame}
                 title="Twitch video player"
                 src={
@@ -616,7 +654,7 @@ function Workspace({ initial }: { initial: Preferences }) {
                 </div>
               </div>
               <div>
-                <h3>Twitch account</h3>
+                <h3>Stream discovery</h3>
                 {account ? (
                   <>
                     <p>
@@ -627,11 +665,15 @@ function Workspace({ initial }: { initial: Preferences }) {
                       <LogOut />
                       Disconnect
                     </button>
+                    <p>
+                      Disconnect also clears Twitch sign-in data in this app.
+                    </p>
                   </>
                 ) : (
                   <p>Connect Twitch to search for categories and streams.</p>
                 )}
               </div>
+              {player.section}
               <div>
                 <h3>
                   <Keyboard />

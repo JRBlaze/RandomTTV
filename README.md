@@ -6,7 +6,7 @@ RandomTTV is a Rust desktop app for finding live Twitch channels by category and
 
 ## Start watching
 
-1. Choose **Connect Twitch** and approve the device code in your browser. The app uses a public client and asks for no chat or moderation scopes. You can also start by choosing **Shuffle**. The app remembers the request during sign-in.
+1. Choose **Connect Twitch** and approve the device code in your browser for stream discovery. The app asks for no chat or moderation scopes. You can also start by choosing **Shuffle**. The app remembers the request during sign-in. For Twitch Turbo or eligible subscriber benefits, also choose **Sign in to player** and use the same Twitch account.
 2. Type a maximum viewer count, including zero, or choose a preset. A stream with exactly that many viewers qualifies.
 3. Search for categories and choose **+** to add them. Check or uncheck a saved category to include or pause it. **×** removes it from the saved list. You can undo the last removal.
 4. Use **Shuffle** for a new pick. **↑** moves back and **↓** moves forward through your randomized history. Either direction finds new streams at the end of the list. A fresh shuffle replaces the forward history.
@@ -20,6 +20,14 @@ RandomTTV is a Rust desktop app for finding live Twitch channels by category and
 | Escape | Close Settings or clear category search |
 
 Shortcuts work in the app controls. Twitch handles keystrokes inside its own frame. Use **Tab** to return to the app.
+
+## Twitch player sign-in
+
+Already connected in version 1.0.0? Choose **Sign in to player** on the watch screen or under **Settings → Twitch player**. Sign in on Twitch in the new window, then close it. The window shares RandomTTV’s WebView profile with the [video-only Twitch embed](https://dev.twitch.tv/docs/embed/everything/). When the detected session changes, RandomTTV reloads the same channel and reapplies your audio settings.
+
+The name in the header identifies the [API connection](https://dev.twitch.tv/docs/authentication/). The player uses a separate website session. Rust checks for a Twitch session cookie in the app’s own profile and compares the public login label when available. Cookie values used for authentication never go to the RandomTTV interface. The player receives no API tokens. **Disconnect** clears the app’s browsing data and disconnects the API. Your external browser stays signed in.
+
+The session indicator cannot confirm that the iframe can use the session or that Twitch has granted ad-free viewing. If Twitch rejects the WebView or the platform restricts cookies, choose **Open on Twitch** and check the account in a [supported browser](https://help.twitch.tv/s/article/supported-browsers?language=en_US). [Turbo](https://help.twitch.tv/s/article/twitch-turbo-guide?language=en_US) allows some sponsorships and promotions. [Subscriber ad settings](https://help.twitch.tv/s/article/ads-manager?language=en_US) vary by channel.
 
 ## How discovery works
 

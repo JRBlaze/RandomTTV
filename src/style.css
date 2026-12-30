@@ -228,6 +228,14 @@ h1 span {
   min-height: 30px;
   font-size: 0.9rem;
 }
+@media (min-width: 761px) {
+  .notice ~ main .watch {
+    padding-block: 14px;
+  }
+  .notice ~ main .stage {
+    max-height: calc(100vh - 320px);
+  }
+}
 main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--rail);

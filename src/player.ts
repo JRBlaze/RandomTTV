@@ -9,23 +9,28 @@ interface Player {
   setMuted(muted: boolean): void;
   getVolume(): number;
   getMuted(): boolean;
+}
+
+interface Embed {
+  getPlayer(): Player;
   addEventListener(event: string, callback: () => void): void;
   destroy(): void;
 }
 
-type TwitchPlayer = {
+type TwitchEmbed = {
   new (
     id: string,
     options: {
       channel: string;
+      layout: "video";
       width: string;
       height: string;
       parent: string[];
       autoplay: boolean;
       muted: boolean;
     },
-  ): Player;
-  READY: string;
+  ): Embed;
+  VIDEO_READY: string;
   PLAYING: string;
   PLAYBACK_BLOCKED: string;
   OFFLINE: string;
@@ -35,7 +40,7 @@ type TwitchPlayer = {
 
 declare global {
   interface Window {
-    Twitch?: { Player: TwitchPlayer };
+    Twitch?: { Embed: TwitchEmbed };
   }
 }
 
@@ -50,9 +55,9 @@ function validAudio({ volume, muted }: Audio) {
 
 function mount(origin: string) {
   const send = (message: object) => window.parent.postMessage(message, origin);
+  let embed: Embed | undefined;
   let player: Player | undefined;
   let script: HTMLScriptElement | undefined;
-  let ready = false;
   let wanted = "";
   let current = "";
   let audio: Audio = { volume: 0, muted: true };
@@ -68,9 +73,9 @@ function mount(origin: string) {
       script.remove();
       script = undefined;
     }
-    player?.destroy();
+    embed?.destroy();
+    embed = undefined;
     player = undefined;
-    ready = false;
   }
 
   function state(value: State) {
@@ -79,7 +84,7 @@ function mount(origin: string) {
     if (value === "loading") {
       // If the SDK has loaded, keep Twitch's own controls and notices available.
       watchdog = window.setTimeout(
-        () => state(ready ? "blocked" : "error"),
+        () => state(player ? "blocked" : "error"),
         20_000,
       );
     }
@@ -138,9 +143,11 @@ function mount(origin: string) {
     player!.play();
   }
 
-  function connect(Player: TwitchPlayer) {
+  function connect(Embed: TwitchEmbed) {
     current = wanted;
-    player = new Player("player", {
+    // Twitch manages its own web session. Never send the discovery token.
+    const instance = new Embed("player", {
+      layout: "video",
       width: "100%",
       height: "100%",
       parent: [window.location.hostname],
@@ -148,35 +155,37 @@ function mount(origin: string) {
       autoplay: true,
       muted: audio.muted,
     });
-    player.addEventListener(Player.READY, () => {
-      ready = true;
+    embed = instance;
+    // Events belong to the embed. Its player only exposes playback commands.
+    instance.addEventListener(Embed.VIDEO_READY, () => {
+      player = instance.getPlayer();
       play();
     });
-    player.addEventListener(Player.PLAYBACK_BLOCKED, () => {
+    instance.addEventListener(Embed.PLAYBACK_BLOCKED, () => {
       if (fallback || audio.muted) return state("blocked");
       // Retry once without overwriting the viewer's preference.
       fallback = true;
       play();
     });
-    player.addEventListener(Player.PLAYING, () => {
+    instance.addEventListener(Embed.PLAYING, () => {
       if (status === "loading") applyAudio();
       state(fallback ? "muted" : "playing");
     });
-    player.addEventListener(Player.OFFLINE, () => state("offline"));
-    player.addEventListener(Player.ENDED, () => state("offline"));
-    player.addEventListener(Player.ERROR, () => state("error"));
+    instance.addEventListener(Embed.OFFLINE, () => state("offline"));
+    instance.addEventListener(Embed.ENDED, () => state("offline"));
+    instance.addEventListener(Embed.ERROR, () => state("error"));
   }
 
   function start() {
     fallback = false;
     state("loading");
-    if (ready) return play();
-    if (player || script) return; // READY will pick up the latest channel.
-    if (window.Twitch) return connect(window.Twitch.Player);
+    if (player) return play();
+    if (embed || script) return; // VIDEO_READY will pick up the latest channel.
+    if (window.Twitch?.Embed) return connect(window.Twitch.Embed);
     script = document.createElement("script");
-    script.src = "https://player.twitch.tv/js/embed/v1.js";
+    script.src = "https://embed.twitch.tv/embed/v1.js";
     script.onload = () => {
-      if (window.Twitch) connect(window.Twitch.Player);
+      if (window.Twitch?.Embed) connect(window.Twitch.Embed);
       else state("error");
     };
     script.onerror = () => state("error");
@@ -191,7 +200,7 @@ function mount(origin: string) {
     if (data.type === "audio") {
       audio = { volume, muted };
       fallback = false;
-      if (ready) applyAudio();
+      if (player) applyAudio();
       if (status === "muted") state("playing");
     } else if (
       data.type === "tune" &&

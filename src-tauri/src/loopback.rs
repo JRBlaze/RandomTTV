@@ -139,7 +139,7 @@ where
         player_socket,
         player_host,
         format!(
-            "{base}; script-src 'self' https://player.twitch.tv; frame-src https://player.twitch.tv; frame-ancestors {origin}"
+            "{base}; script-src 'self' https://embed.twitch.tv; frame-src https://embed.twitch.tv; frame-ancestors {origin}"
         ),
         Router::new().fallback_service(files(assets, true)),
     );
@@ -210,9 +210,9 @@ mod tests {
                 assert!(policy.contains("img-src 'self' https://static-cdn.jtvnw.net"));
             } else {
                 assert!(policy.contains(&format!(
-                    "frame-src https://player.twitch.tv; frame-ancestors {ui}"
+                    "frame-src https://embed.twitch.tv; frame-ancestors {ui}"
                 )));
-                assert!(policy.contains("script-src 'self' https://player.twitch.tv;"));
+                assert!(policy.contains("script-src 'self' https://embed.twitch.tv;"));
                 assert!(!policy.contains("connect-src"));
             }
             assert_eq!(response.text().await.unwrap(), key);

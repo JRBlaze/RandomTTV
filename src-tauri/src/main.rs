@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use randomttv::{
-    api::{self, Native},
+    api::{self, Native, PlayerAction, PlayerSession},
     loopback::{self, Bridge},
 };
 use randomttv_twitch::Twitch;
@@ -32,6 +32,16 @@ impl<R: Runtime> Desktop<R> {
 }
 
 impl<R: Runtime> Native for Desktop<R> {
+    fn player(&self, action: PlayerAction) -> Result<PlayerSession, String> {
+        manage_player(&self.app, action).map_err(|_| {
+            match action {
+                PlayerAction::Clear => "Could not clear player data. Restart and reset sign-in.",
+                _ => "Could not access the player profile. Try again or use Open on Twitch.",
+            }
+            .to_owned()
+        })
+    }
+
     fn open(&self, url: String) -> Result<(), String> {
         (self.browse)(&url)
             .map_err(|_| "Could not open the default browser. Check your browser settings.".into())
@@ -81,6 +91,95 @@ fn initialization(bridge: &Bridge) -> String {
 
 fn deny_popup<R: Runtime>(_: tauri::Url, _: impl Sized) -> NewWindowResponse<R> {
     NewWindowResponse::Deny
+}
+
+const SIGN_IN: &str = "twitch-sign-in";
+
+fn twitch_navigation(url: &tauri::Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(
+            url.host_str(),
+            Some("www.twitch.tv" | "twitch.tv" | "id.twitch.tv" | "passport.twitch.tv")
+        )
+}
+
+// This is a local session hint, never proof that Twitch granted a benefit.
+// Only the public login label may cross the bridge. Never read the token value.
+fn session_hint(cookies: &[tauri::webview::Cookie<'_>], open: bool) -> PlayerSession {
+    let active = cookies.iter().any(|c| c.name() == "auth-token");
+    let login = cookies
+        .iter()
+        .find(|c| active && c.name() == "login")
+        .map(|c| c.value())
+        .filter(|v| {
+            (1..=25).contains(&v.len())
+                && v.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+        })
+        .map(str::to_owned);
+    PlayerSession {
+        active,
+        login,
+        open,
+    }
+}
+
+fn close_sign_in<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    match app.get_webview_window(SIGN_IN) {
+        Some(window) => window.destroy(),
+        None => Ok(()),
+    }
+}
+
+fn show_sign_in<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(SIGN_IN) {
+        return window.unminimize().and_then(|()| window.set_focus());
+    }
+    // Default app profile shared with main. No initialization script,
+    // loopback token, Tauri capabilities or arbitrary URL from the UI.
+    let url = "https://www.twitch.tv/login?redirect=%2Fdirectory"
+        .parse()
+        .expect("static Twitch URL");
+    WebviewWindowBuilder::new(app, SIGN_IN, WebviewUrl::External(url))
+        .title("Twitch player sign-in · www.twitch.tv")
+        .inner_size(880., 720.)
+        .center()
+        .on_navigation(twitch_navigation)
+        .on_new_window(deny_popup)
+        .build()
+        .map(drop)
+}
+
+fn manage_player<R: Runtime>(
+    app: &AppHandle<R>,
+    action: PlayerAction,
+) -> tauri::Result<PlayerSession> {
+    let main = app
+        .get_webview_window("main")
+        .ok_or(tauri::Error::WindowNotFound)?;
+    let inspect = || {
+        let url = "https://embed.twitch.tv/"
+            .parse()
+            .expect("static embed URL");
+        main.cookies_for_url(url)
+            .map(|cookies| session_hint(&cookies, app.get_webview_window(SIGN_IN).is_some()))
+    };
+    match action {
+        PlayerAction::Inspect => inspect(),
+        PlayerAction::SignIn => show_sign_in(app).and_then(|()| inspect()),
+        // Still clear the app profile if the window closed concurrently.
+        PlayerAction::Clear => close_sign_in(app)
+            .and(main.clear_all_browsing_data())
+            .map(|()| PlayerSession::default()),
+    }
+}
+
+fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+        let _ = close_sign_in(window.app_handle());
+    }
 }
 
 fn open_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
@@ -133,6 +232,7 @@ fn context<R: Runtime>() -> tauri::Context<R> {
 
 fn configured<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
+        .on_window_event(window_event)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(setup)
 }
@@ -185,6 +285,83 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn only_twitch_sign_in_hosts_are_allowed() {
+        for url in ["https://www.twitch.tv/login", "https://id.twitch.tv/"] {
+            assert!(twitch_navigation(&url.parse().unwrap()));
+        }
+        for url in [
+            "http://www.twitch.tv/",
+            "https://www.twitch.tv:8443/",
+            "https://user@www.twitch.tv/",
+            "https://:pw@www.twitch.tv/",
+            "https://www.twitch.tv.evil.example/",
+            "http://127.0.0.1:4089/",
+            "https://evil.example/?next=https://www.twitch.tv",
+        ] {
+            assert!(!twitch_navigation(&url.parse().unwrap()));
+        }
+    }
+
+    #[test]
+    fn player_hint_never_exposes_secrets_or_untrusted_labels() {
+        use tauri::webview::Cookie;
+        for (name, expected) in [
+            ("tester_2", Some("tester_2")),
+            ("", None),
+            ("bad/name", None),
+            ("abcdefghijklmnopqrstuvwxy1", None),
+        ] {
+            let cookies = [
+                Cookie::new("login", name),
+                Cookie::new("auth-token", "never-export"),
+                Cookie::new("other", "private"),
+            ];
+            assert_eq!(session_hint(&cookies[..1], false), PlayerSession::default());
+            assert_eq!(
+                json!(session_hint(&cookies, true)),
+                json!({"active":true,"open":true,"login":expected})
+            );
+            assert_eq!(session_hint(&cookies[1..], false).login, None);
+        }
+    }
+
+    #[test]
+    fn isolated_player_profile_and_single_sign_in_window() {
+        let app = tauri::test::mock_app();
+        let desktop = Desktop::new(app.handle());
+        for action in [PlayerAction::Inspect, PlayerAction::Clear] {
+            assert!(desktop.player(action).is_err());
+        }
+        let main = WebviewWindowBuilder::new(app.handle(), "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+        let window = main.as_ref().window();
+        assert_eq!(
+            desktop.player(PlayerAction::Inspect).unwrap(),
+            PlayerSession::default()
+        );
+        assert_eq!(
+            desktop.player(PlayerAction::Clear).unwrap(),
+            PlayerSession::default()
+        );
+        for _ in 0..2 {
+            assert!(desktop.player(PlayerAction::SignIn).unwrap().open);
+            assert_eq!(app.webview_windows().len(), 2);
+            let login = app.get_webview_window(SIGN_IN).unwrap();
+            assert_eq!(login.url().unwrap().host_str(), Some("www.twitch.tv"));
+            assert_eq!(login.url().unwrap().path(), "/login");
+            assert_eq!(login.url().unwrap().query(), Some("redirect=%2Fdirectory"));
+        }
+        window_event(&window, &tauri::WindowEvent::Focused(true));
+        window_event(&window, &tauri::WindowEvent::Destroyed);
+        assert_eq!(
+            desktop.player(PlayerAction::Clear).unwrap(),
+            PlayerSession::default()
+        );
+        drop(main);
+    }
 
     #[cfg(not(target_os = "macos"))]
     #[test]

@@ -5,27 +5,30 @@ const origin = "http://127.0.0.1:45001";
 const tune = { type: "tune", channel: "stream_1", volume: 29, muted: false };
 const post = vi.fn();
 let host: Window;
-class FakePlayer {
-  static READY = "ready";
+class FakeEmbed {
+  static VIDEO_READY = "video-ready";
   static PLAYING = "playing";
   static OFFLINE = "offline";
   static PLAYBACK_BLOCKED = "blocked";
   static ENDED = "ended";
   static ERROR = "error";
-  static instance: FakePlayer;
+  static instance: FakeEmbed;
   listeners = new Map<string, () => void>();
-  play = vi.fn();
-  setChannel = vi.fn();
-  setVolume = vi.fn();
-  setMuted = vi.fn();
-  getVolume = vi.fn(() => 0.29);
-  getMuted = vi.fn(() => false);
+  controls = {
+    play: vi.fn(),
+    setChannel: vi.fn(),
+    setVolume: vi.fn(),
+    setMuted: vi.fn(),
+    getVolume: vi.fn(() => 0.29),
+    getMuted: vi.fn(() => false),
+  };
+  getPlayer = vi.fn(() => this.controls);
   destroy = vi.fn();
   constructor(
     public id: string,
     public options: object,
   ) {
-    FakePlayer.instance = this;
+    FakeEmbed.instance = this;
   }
   addEventListener(event: string, callback: () => void) {
     this.listeners.set(event, callback);
@@ -58,12 +61,16 @@ function script() {
 }
 
 function start() {
-  window.Twitch = { Player: FakePlayer };
+  window.Twitch = { Embed: FakeEmbed };
   message(tune);
-  const p = FakePlayer.instance;
-  p.emit("ready");
-  p.emit("playing");
-  return p;
+  const embed = FakeEmbed.instance;
+  embed.emit("video-ready");
+  embed.emit("playing");
+  return {
+    ...embed.controls,
+    emit: embed.emit.bind(embed),
+    destroy: embed.destroy,
+  };
 }
 
 beforeEach(() => {
@@ -120,14 +127,16 @@ describe("isolated Twitch player", () => {
     await boot();
     message(tune);
     state("loading");
-    expect(script().src).toBe("https://player.twitch.tv/js/embed/v1.js");
+    expect(script().src).toBe("https://embed.twitch.tv/embed/v1.js");
     message({ ...tune, channel: "second" });
     expect(document.querySelectorAll("script[src]")).toHaveLength(1);
-    window.Twitch = { Player: FakePlayer };
+    window.Twitch = { Embed: FakeEmbed };
     script().dispatchEvent(new Event("load"));
-    const p = FakePlayer.instance;
-    expect(p.id).toBe("player");
-    expect(p.options).toEqual({
+    const embed = FakeEmbed.instance;
+    const p = embed.controls;
+    expect(embed.id).toBe("player");
+    expect(embed.options).toEqual({
+      layout: "video",
       width: "100%",
       height: "100%",
       autoplay: true,
@@ -138,25 +147,27 @@ describe("isolated Twitch player", () => {
     message({ ...tune, channel: "third" });
     message({ type: "audio", volume: 31, muted: true });
     expect(p.play).not.toHaveBeenCalled();
-    p.emit("ready");
+    expect(embed.getPlayer).not.toHaveBeenCalled();
+    embed.emit("video-ready");
+    expect(embed.getPlayer).toHaveBeenCalledOnce();
     expect(p.setChannel).toHaveBeenCalledExactlyOnceWith("third");
     expect(p.setVolume).toHaveBeenLastCalledWith(0.31);
     expect(p.setMuted).toHaveBeenLastCalledWith(true);
     expect(p.play).toHaveBeenCalledTimes(1);
-    p.emit("playing");
+    embed.emit("playing");
     state("playing");
     message({ ...tune, channel: "next" });
     expect(p.setChannel).toHaveBeenLastCalledWith("next");
     expect(p.play).toHaveBeenCalledTimes(2);
     message({ type: "play" });
     expect(p.play).toHaveBeenCalledTimes(3);
-    p.emit("offline");
+    embed.emit("offline");
     state("offline");
-    p.emit("ended");
+    embed.emit("ended");
     state("offline");
-    p.emit("error");
+    embed.emit("error");
     state("error");
-    expect(p.destroy).toHaveBeenCalledOnce();
+    expect(embed.destroy).toHaveBeenCalledOnce();
   });
 
   it("retries blocked playback muted once, preserves sound preference and permits explicit retry", async () => {

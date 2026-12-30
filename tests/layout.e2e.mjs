@@ -45,6 +45,7 @@ test("controls remain accessible and outside the video at different scales", asy
       const responses = {
         load: prefs,
         restore: { login: "viewer", persistent: true },
+        playerSession: { active: false, login: null, open: false },
         pick: channel,
       };
       await page.route("**/*", (route) => {
@@ -96,6 +97,22 @@ test("controls remain accessible and outside the video at different scales", asy
         if (issues.length) problems.push([width, view, ...issues]);
       };
       await audit("filters");
+      if (width >= 900) {
+        assert.ok(
+          await page
+            .locator(".controls")
+            .evaluate(
+              (controls) =>
+                controls.getBoundingClientRect().bottom <= innerHeight,
+            ),
+          "The player sign-in notice must leave the playback controls in view",
+        );
+      }
+      assert.ok(
+        await page
+          .getByRole("button", { name: "Sign in to player" })
+          .isVisible(),
+      );
       await page.getByRole("button", { name: "Shuffle" }).click();
       await page.getByText("Open on Twitch").waitFor();
       await page.getByRole("button", { name: "Settings" }).click();

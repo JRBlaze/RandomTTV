@@ -23,6 +23,11 @@ export interface Account {
   login: string;
   persistent: boolean;
 }
+export interface PlayerSession {
+  active: boolean;
+  login: string | null;
+  open: boolean;
+}
 export interface Device {
   userCode: string;
   interval: number;
@@ -44,6 +49,8 @@ interface Commands {
   save: [{ settings: Preferences }, null];
   restore: [void, Account | null];
   account: [void, Account | null];
+  playerSession: [void, PlayerSession];
+  playerSignIn: [void, PlayerSession];
   disconnect: [void, null];
   begin: [void, Device];
   activate: [{ code: string }, null];

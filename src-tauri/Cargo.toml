@@ -1,6 +1,6 @@
 [package]
 name = "randomttv"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 publish = false
 description = "Discover live Twitch channels by category and audience size"
