@@ -14,6 +14,7 @@ const prefs = {
   volume: 50,
   muted: false,
   maximum: 100,
+  language: "",
   categories: [{ id: "74", name: "Art", enabled: true }],
 };
 const stream = {
@@ -217,7 +218,13 @@ it("holds a channel change through sign-in, retries activation, then picks exact
   actions.playerSession = { active: true, login: "alice", open: false };
   await advance(2000);
   expect(requests("pick")).toEqual([
-    { action: "pick", ids: ["74"], maximum: 100, direction: "down" },
+    {
+      action: "pick",
+      ids: ["74"],
+      maximum: 100,
+      language: "",
+      direction: "down",
+    },
   ]);
   expect(screen.getByText("Streamer")).toBeTruthy();
   expect(screen.queryByText("No default browser")).toBeNull();
@@ -433,6 +440,7 @@ it("cancels selection on request, ignores stale results and retries genuine erro
     action: "pick",
     ids: ["74"],
     maximum: 10,
+    language: "",
     direction: "shuffle",
   });
   actions.open = rejected("Browser unavailable");
@@ -440,6 +448,30 @@ it("cancels selection on request, ignores stale results and retries genuine erro
   expect(screen.getByText("Browser unavailable")).toBeTruthy();
 });
 
+it("restores language, cancels stale picks and filters all three navigation actions", async () => {
+  actions.load = { ...prefs, language: "fr" };
+  const pending = deferred();
+  actions.pick = pending.run;
+  await start();
+  const field = screen.getByLabelText("Stream language") as HTMLSelectElement;
+  expect(field.value).toBe("fr");
+  await press("Shuffle");
+  await act(async () => {
+    fireEvent.change(field, { target: { value: "es" } });
+  });
+  expect(requests("save").at(-1).settings.language).toBe("es");
+  await pending.finish(stream);
+  expect(screen.queryByText("Streamer")).toBeNull();
+  actions.pick = stream;
+  for (const action of ["Shuffle", "Channel up", "Channel down"])
+    await press(action);
+  expect(requests("pick").map((item) => item.language)).toEqual([
+    "fr",
+    "es",
+    "es",
+    "es",
+  ]);
+});
 it("aborts pending discovery on unmount", async () => {
   const pending = deferred();
   let signal!: AbortSignal;

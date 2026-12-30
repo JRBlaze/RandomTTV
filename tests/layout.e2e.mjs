@@ -25,6 +25,7 @@ test("controls remain accessible and outside the video at different scales", asy
       });
       const prefs = {
         maximum: 50,
+        language: "",
         theme: "system",
         volume: 40,
         muted: false,
@@ -97,6 +98,8 @@ test("controls remain accessible and outside the video at different scales", asy
         if (issues.length) problems.push([width, view, ...issues]);
       };
       await audit("filters");
+      await page.getByLabel("Stream language").selectOption("ja");
+      assert.equal(await page.getByLabel("Stream language").inputValue(), "ja");
       if (width >= 900) {
         assert.ok(
           await page

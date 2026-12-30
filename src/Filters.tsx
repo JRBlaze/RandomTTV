@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Check,
+  Languages,
   ImageOff,
   Plus,
   Search,
@@ -10,6 +11,14 @@ import {
   X,
 } from "lucide-react";
 import { type Category, type Preferences, request, message } from "./bridge";
+
+// Twitch labels broadcasts with ISO 639-1 codes or the separate "other" value.
+const names = new Intl.DisplayNames(["en"], { type: "language" });
+const languages =
+  "ar az be bg bn ca cs da de el en es et eu fa fi fr gl he hi hr hu id it ja ka kk ko lt lv mk ms nl no pa pl pt ro ru sk sl sq sr sv ta te th tl tr uk ur vi zh"
+    .split(" ")
+    .map((code) => ({ code, name: names.of(code)! }))
+    .sort((a, b) => a.name.localeCompare(b.name, "en"));
 
 function Art({ id }: { id: string }) {
   const [broken, fail] = useState(false);
@@ -137,6 +146,25 @@ export function Filters({ prefs, connected, connect, change, invalid }: Props) {
             </button>
           ))}
         </div>
+      </div>
+      <div className="language">
+        <label htmlFor="language">
+          <Languages />
+          Stream language
+        </label>
+        <select
+          id="language"
+          value={prefs.language}
+          onChange={(event) => change({ language: event.currentTarget.value })}
+        >
+          <option value="">Any language</option>
+          {languages.map(({ code, name }) => (
+            <option key={code} value={code}>
+              {name}
+            </option>
+          ))}
+          <option value="other">Other</option>
+        </select>
       </div>
       <div className="row cat-head">
         <h3>

@@ -31,6 +31,8 @@ enum Command {
     Pick {
         ids: Vec<String>,
         maximum: u32,
+        #[serde(default)]
+        language: String,
         direction: Direction,
     },
     Open {
@@ -172,15 +174,21 @@ impl<N: Native> App<N> {
             Command::Pick {
                 ids,
                 maximum,
+                language,
                 direction,
             } => {
-                if maximum > 10_000_000 || ids.iter().any(|id| !valid_id(id)) {
+                if maximum > 10_000_000
+                    || !crate::valid_language(&language)
+                    || ids.iter().any(|id| !valid_id(id))
+                {
                     return Err("Check your stream filters.".into());
                 }
                 let mut deck = self.deck.lock().await;
+                deck.set_language(&language);
+                let language = language.as_str();
                 let stream = deck
                     .pick(&ids, maximum, direction, |game, after| async move {
-                        twitch.streams(&game, after.as_deref()).await
+                        twitch.streams(&game, after.as_deref(), language).await
                     })
                     .await?;
                 json!(stream)
@@ -311,6 +319,7 @@ mod tests {
             json!({"action":"open","login":"../.."}),
             json!({"action":"install","version":"0.9.0"}),
             json!({"action":"pick","ids":["a"],"direction":"up","maximum":100}),
+            json!({"action":"pick","ids":["3"],"direction":"down","maximum":10,"language":"invalid"}),
             json!({"action":"pick","ids":["12"],"direction":"shuffle","maximum":0}),
             json!({"action":"search","query":"Art"}),
             json!({"action":"search","query":"a".repeat(513)}),
@@ -380,7 +389,7 @@ mod tests {
                 "/streams",
                 get(|| async {
                     Json(json!({"data":[{
-                        "game_id":"3", "game_name":"Art", "title":"Painting",
+                        "game_id":"3", "game_name":"Art", "title":"Painting","language":"es",
                         "user_login":"artist_23", "user_name":"Artist_23", "viewer_count":5
                     }]}))
                 }),
@@ -401,10 +410,20 @@ mod tests {
         call(&app, json!({"action":"begin"}), 400).await;
         let found = call(&app, json!({"action":"search","query":"art"}), 200).await;
         assert_eq!(found[0]["id"], "3");
-        let pick = json!({"action":"pick","ids":["3"],"maximum":5,"direction":"shuffle"});
+        let pick =
+            json!({"action":"pick","ids":["3"],"maximum":5,"direction":"shuffle","language":"es"});
         assert_eq!(
             call(&app, pick.clone(), 200).await["user_login"],
             "artist_23"
+        );
+        let mismatch =
+            json!({"action":"pick","ids":["3"],"maximum":5,"direction":"up","language":"de"});
+        assert!(
+            call(&app, mismatch, 400)
+                .await
+                .as_str()
+                .unwrap()
+                .contains("No matching")
         );
         online.store(false, Ordering::Relaxed);
         for action in ["account", "restore"] {

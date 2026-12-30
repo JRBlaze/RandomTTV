@@ -17,6 +17,7 @@ function View({ connected = true, count = 1 }) {
     volume: 50,
     muted: false,
     maximum: 100,
+    language: "",
     categories: Array.from({ length: count }, (_, i) =>
       i ? { ...cat, id: "" + i, name: "Game " + i, enabled: false } : cat,
     ),
@@ -53,6 +54,21 @@ const pause = () =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(305);
   });
+it("lets viewers select and clear a language without connecting", () => {
+  render(<View connected={false} />);
+  const select = screen.getByRole("combobox", {
+    name: "Stream language",
+  }) as HTMLSelectElement;
+  expect(select.value).toBe("");
+  for (const option of select.options)
+    expect(option.value).toMatch(/^(?:[a-z]{2}|other)?$/);
+  type("Stream language", "en");
+  expect(select.selectedOptions[0].text).toBe("English");
+  type("Stream language", "other");
+  expect(select.value).toBe("other");
+  type("Stream language", "");
+  expect(select.selectedOptions[0].text).toBe("Any language");
+});
 it("persists selections and supports correcting invalid limits", () => {
   render(<View count={2} />);
   fireEvent.error(document.querySelector("img")!);
@@ -118,6 +134,7 @@ it("keeps only settings writes alive after exit and sends no token in the body",
   vi.stubGlobal("fetch", fetch);
   const settings: Preferences = {
     categories: [cat],
+    language: "es",
     maximum: 5,
     muted: true,
     volume: 30,

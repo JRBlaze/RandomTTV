@@ -427,10 +427,14 @@ impl Twitch {
         &self,
         game_id: &str,
         after: Option<&str>,
+        language: &str,
     ) -> Result<T, String> {
         let mut params = vec![("first", "100"), ("type", "live")];
         if !game_id.is_empty() {
             params.push(("game_id", game_id));
+        }
+        if !language.is_empty() {
+            params.push(("language", language));
         }
         if let Some(cursor) = after {
             params.push(("after", cursor));
@@ -539,7 +543,10 @@ mod tests {
         let api = &mock.api;
         assert!(api.restore(ID).await.unwrap().is_none());
         assert!(api.account().await.unwrap().is_none());
-        assert_eq!(api.streams::<Value>("", None).await.unwrap_err(), CONNECT);
+        assert_eq!(
+            api.streams::<Value>("", None, "").await.unwrap_err(),
+            CONNECT
+        );
         let device = api.begin(" abc123 ").await.unwrap();
         assert_eq!(
             serde_json::to_value(device).unwrap(),
@@ -635,11 +642,12 @@ mod tests {
                 .starts_with("GET /search/categories?query=Art+%26+%23&first=20 ")
         );
         assert!(mock.call(0).contains(r#""client-id": "abc123""#));
-        let page = api.streams::<Value>("3", Some("xy+=")).await.unwrap();
+        let page = api.streams::<Value>("3", Some("xy+="), "fr").await.unwrap();
         assert_eq!(page["pagination"]["cursor"], "next");
         assert!(
-            mock.call(1)
-                .starts_with("GET /streams?first=100&type=live&game_id=3&after=xy%2B%3D ")
+            mock.call(1).starts_with(
+                "GET /streams?first=100&type=live&game_id=3&language=fr&after=xy%2B%3D "
+            )
         );
         assert!(mock.call(1).contains("Bearer old"));
         assert!(
@@ -648,8 +656,9 @@ mod tests {
             )
         );
         assert!(mock.call(3).contains("Bearer new"));
+        assert!(mock.call(3).contains("language=fr"));
         assert!(mock.stored().get_password().unwrap().contains("rotated"));
-        api.streams::<Value>("", None).await.unwrap();
+        api.streams::<Value>("", None, "").await.unwrap();
         assert!(
             mock.call(4)
                 .starts_with("GET /streams?first=100&type=live ")
@@ -735,8 +744,14 @@ mod tests {
             api.search::<Value>("art").await.unwrap_err(),
             INVALID_RESPONSE
         );
-        assert_eq!(api.streams::<Value>("3", None).await.unwrap_err(), LIMITED);
-        assert_eq!(api.streams::<Value>("3", None).await.unwrap_err(), EXPIRED);
+        assert_eq!(
+            api.streams::<Value>("3", None, "").await.unwrap_err(),
+            LIMITED
+        );
+        assert_eq!(
+            api.streams::<Value>("3", None, "").await.unwrap_err(),
+            EXPIRED
+        );
         assert!(api.account().await.unwrap().is_none());
     }
 
@@ -819,7 +834,7 @@ mod tests {
             INVALID_RESPONSE,
         ] {
             assert_eq!(
-                mock.api.streams::<Value>("", None).await.unwrap_err(),
+                mock.api.streams::<Value>("", None, "").await.unwrap_err(),
                 message
             );
         }

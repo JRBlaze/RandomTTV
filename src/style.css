@@ -173,6 +173,7 @@ header,
 h2,
 h3,
 .limit label,
+.language label,
 .status,
 .startup {
   display: flex;
@@ -397,6 +398,7 @@ h2 svg {
   height: 20px;
 }
 h3,
+.language label,
 .limit label {
   font-size: 0.96rem;
   font-weight: 640;
@@ -405,6 +407,20 @@ h3,
 .settings > div + div {
   padding: 21px 0 23px;
   border-bottom: 1px solid var(--line);
+}
+.language {
+  margin-top: 16px;
+}
+.language select {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  margin-top: var(--gap);
+  padding: 6px 9px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
 }
 .limit input {
   width: 90px;

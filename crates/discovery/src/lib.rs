@@ -12,7 +12,7 @@ const TTL: Duration = Duration::from_secs(90);
 const HISTORY: usize = 100;
 const MAX_CATEGORIES: usize = 24;
 const SEARCHING: &str = "Still searching for smaller streams. Try again to continue the search.";
-const EMPTY: &str = "No matching streams are live. Raise the viewer limit or add a category.";
+const EMPTY: &str = "No matching streams are live. Try another language, viewer limit or category.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Stream {
@@ -22,6 +22,14 @@ pub struct Stream {
     pub game_name: String,
     pub title: String,
     pub viewer_count: u32,
+    #[serde(default)]
+    pub language: String,
+}
+
+impl Stream {
+    fn matches_language(&self, language: &str) -> bool {
+        language.is_empty() || self.language == language
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -58,7 +66,13 @@ impl Pool {
         !self.finished && self.streams.len() == self.drawn.len()
     }
 
-    async fn scan<F, Fut>(&mut self, pages: usize, cap: u32, fetch: &F) -> Result<(), String>
+    async fn scan<F, Fut>(
+        &mut self,
+        pages: usize,
+        cap: u32,
+        language: &str,
+        fetch: &F,
+    ) -> Result<(), String>
     where
         F: Fn(String, Option<String>) -> Fut,
         Fut: Future<Output = Result<Page, String>>,
@@ -74,6 +88,7 @@ impl Pool {
             for stream in page.data {
                 // Helix can repeat logins between pages as viewer counts change.
                 if stream.game_id == self.id
+                    && stream.matches_language(language)
                     && stream.viewer_count <= cap
                     && !stream.user_login.is_empty()
                     && stream.user_login.len() <= 25
@@ -96,6 +111,7 @@ impl Pool {
 
 #[derive(Default)]
 pub struct Deck {
+    language: String,
     created: Option<Instant>,
     cap: u32,
     pools: Vec<Pool>,
@@ -104,6 +120,16 @@ pub struct Deck {
 }
 
 impl Deck {
+    /// Language is part of the Helix cursor, pool and history identity.
+    pub fn set_language(&mut self, language: &str) {
+        if self.language != language {
+            *self = Self {
+                language: language.into(),
+                ..Self::default()
+            };
+        }
+    }
+
     /// Up goes back and Down goes forward through a randomized timeline. Either
     /// end can grow. Shuffle always takes a fresh draw, discarding forward history.
     /// Supply a fetcher requesting first=100 for the given game ID and cursor.
@@ -130,6 +156,7 @@ impl Deck {
         {
             *self = Self {
                 created: Some(Instant::now()),
+                language: std::mem::take(&mut self.language),
                 cap,
                 pools: keys
                     .into_iter()
@@ -151,7 +178,12 @@ impl Deck {
                 let pending = self.pools.iter().filter(|p| p.needs_more()).count();
                 let budget = (24 / pending.max(1)).min(8);
                 for batch in self.pools.chunks_mut(4) {
-                    try_join_all(batch.iter_mut().map(|p| p.scan(budget, cap, &fetch))).await?;
+                    try_join_all(
+                        batch
+                            .iter_mut()
+                            .map(|p| p.scan(budget, cap, &self.language, &fetch)),
+                    )
+                    .await?;
                 }
                 let stream = self.draw()?;
                 if matches!(direction, Direction::Up) {
@@ -224,6 +256,7 @@ mod tests {
             game_name: id.into(),
             title: format!("{login} live"),
             viewer_count: count,
+            language: "en".into(),
         }
     }
 
@@ -252,9 +285,50 @@ mod tests {
     }
 
     #[test]
+    fn language_changes_discard_cached_streams_and_history_in_both_directions() {
+        let mut deck = Deck::default();
+        let ids = ["1".to_string()];
+        let fetch = |_: String, _: Option<String>| {
+            let mut fr = row("1", "fr_channel", 2);
+            fr.language = "fr".into();
+            ready(Ok(page(
+                vec![row("1", "one", 1), row("1", "two", 1), fr],
+                None,
+            )))
+        };
+        deck.set_language("en");
+        let first = block_on(deck.pick(&ids, 2, Shuffle, fetch)).unwrap();
+        assert_eq!(first.language, "en");
+        deck.set_language("en");
+        assert_ne!(first, block_on(deck.pick(&ids, 2, Down, fetch)).unwrap());
+        deck.set_language("fr");
+        assert_eq!(
+            block_on(deck.pick(&ids, 2, Up, fetch)).unwrap().language,
+            "fr"
+        );
+        assert_eq!(deck.history.len(), 1);
+        deck.set_language("");
+        assert_eq!(
+            block_on(deck.pick(&ids, 1, Down, fetch)).unwrap().language,
+            "en"
+        );
+        deck.set_language("de");
+        assert_eq!(
+            block_on(deck.pick(&ids, 2, Shuffle, fetch)).unwrap_err(),
+            EMPTY
+        );
+    }
+
+    #[test]
     fn wire_format_and_sendable_api() {
         let raw = r#"{"data":[{"user_login":"a","user_name":"A","game_id":"5","game_name":"Art","title":"Painting","viewer_count":4,"extra":true}],"pagination":{}}"#;
         let parsed: Page = serde_json::from_str(raw).unwrap();
+        assert!(parsed.data[0].matches_language(""));
+        assert!(!parsed.data[0].matches_language("en"));
+        assert!(!parsed.data[0].matches_language("other"));
+        let mut other = row("5", "another", 1);
+        other.language = "other".into();
+        assert!(other.matches_language("other"));
         assert_eq!(
             serde_json::to_value(&parsed.data[0]).unwrap()["title"],
             "Painting"

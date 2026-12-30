@@ -10,6 +10,7 @@ export interface Sound {
 export interface Preferences extends Sound {
   categories: Category[];
   maximum: number;
+  language: string;
   theme: "system" | "dark" | "light";
 }
 export interface Stream {
@@ -56,7 +57,10 @@ interface Commands {
   activate: [{ code: string }, null];
   poll: [void, Account | null];
   search: [{ query: string }, Category[]];
-  pick: [{ ids: string[]; maximum: number; direction: Direction }, Stream];
+  pick: [
+    { ids: string[]; maximum: number; language: string; direction: Direction },
+    Stream,
+  ];
   open: [{ login: string }, null];
   check: [void, string | null];
   install: [{ version: string }, null];

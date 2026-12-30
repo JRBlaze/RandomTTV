@@ -29,6 +29,8 @@ pub enum Theme {
 pub struct Preferences {
     pub categories: Vec<Category>,
     pub maximum: u32,
+    #[serde(default)]
+    pub language: String,
     pub volume: u8,
     pub muted: bool,
     pub theme: Theme,
@@ -53,6 +55,7 @@ impl Default for Preferences {
             })
             .collect(),
             maximum: 50,
+            language: String::new(),
             volume: 50,
             muted: false,
             theme: Theme::System,
@@ -64,6 +67,7 @@ impl Preferences {
     pub fn validate(&self) -> Result<(), String> {
         let mut unique = HashSet::new();
         if self.volume > 100
+            || !valid_language(&self.language)
             || self.maximum > 10_000_000
             || self.categories.len() > 24
             || self.categories.iter().any(|c| {
@@ -73,10 +77,15 @@ impl Preferences {
                     || c.name.len() > 512
             })
         {
-            return Err("Check the volume, viewer limit and category list.".into());
+            return Err("Check the volume, language, viewer limit and category list.".into());
         }
         Ok(())
     }
+}
+
+pub fn valid_language(value: &str) -> bool {
+    matches!(value, "" | "other")
+        || (value.len() == 2 && value.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -116,6 +125,23 @@ fn replace_settings(dir: &Path, write: &dyn Fn(&mut fs::File) -> io::Result<()>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn language_persists_and_old_settings_allow_all_languages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut old = serde_json::to_value(Preferences::default()).unwrap();
+        old.as_object_mut().unwrap().remove("language");
+        fs::write(tmp.path().join("settings.json"), old.to_string()).unwrap();
+        let mut p = load(tmp.path()).unwrap();
+        assert_eq!(p.language, "");
+        for lang in ["fr", "other", ""] {
+            p.language = lang.into();
+            save(tmp.path(), &p).unwrap();
+            assert_eq!(load(tmp.path()).unwrap(), p);
+        }
+        for lang in ["EN", "en-US", "4t"] {
+            assert!(!valid_language(lang));
+        }
+    }
     #[test]
     fn round_trip_and_failed_updates() {
         let temp = tempfile::tempdir().unwrap();

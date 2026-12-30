@@ -8,8 +8,9 @@ RandomTTV is a Rust desktop app for finding live Twitch channels by category and
 
 1. Choose **Connect Twitch** and approve the device code in your browser. RandomTTV checks for a player session and opens Twitch automatically if needed. Sign in with the same account for Turbo or eligible subscriber benefits, then close the window. You can also close it to skip this step. If you started with **Shuffle**, playback starts after the window closes. No chat or moderation scopes are requested.
 2. Type a maximum viewer count, including zero, or choose a preset. A stream with exactly that many viewers qualifies.
-3. Search for categories and choose **+** to add them. Check or uncheck a saved category to include or pause it. **×** removes it from the saved list. You can undo the last removal.
-4. Use **Shuffle** for a new pick. **↑** moves back and **↓** moves forward through your randomized history. Either direction finds new streams at the end of the list. A fresh shuffle replaces the forward history.
+3. Choose a **Stream language** or keep **Any language**. RandomTTV remembers the choice and uses the broadcaster’s [Twitch language label](https://dev.twitch.tv/docs/api/reference/streams#get-streams). **Other** matches only broadcasts labeled as other. Changing language resets the random history and applies to the next pick without interrupting playback.
+4. Search for categories and choose **+** to add them. Check or uncheck a saved category to include or pause it. **×** removes it from the saved list. You can undo the last removal.
+5. Use **Shuffle** for a new pick. **↑** moves back and **↓** moves forward through your randomized history. Either direction finds new streams at the end of the list. A fresh shuffle replaces the forward history.
 
 | Key | Action |
 | --- | --- |

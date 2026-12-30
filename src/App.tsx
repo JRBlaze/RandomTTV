@@ -327,7 +327,7 @@ function Workspace({ initial }: { initial: Preferences }) {
     try {
       const next = await request(
         "pick",
-        { ids, maximum, direction },
+        { ids, maximum, language: prefs.language, direction },
         task.signal,
       );
       if (!task.signal.aborted) {
