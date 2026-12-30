@@ -1,0 +1,172 @@
+name: Build RandomTTV release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+            args: --bundles nsis
+          - os: ubuntu-22.04
+            target: linux-x86_64
+            args: --bundles appimage
+          - os: macos-latest
+            target: darwin-aarch64
+            args: --target aarch64-apple-darwin --bundles app,dmg
+          - os: macos-latest
+            target: darwin-x86_64
+            args: --target x86_64-apple-darwin --bundles app,dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check the release tag and configure signed updates
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('node:fs')
+            const { GITHUB_REF_NAME, GITHUB_REPOSITORY } = process.env
+            const { version } = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'))
+            if (!/^\d+\.\d+\.\d+$/.test(version) || GITHUB_REF_NAME !== 'v' + version)
+              throw Error('Expected a stable tag matching the Tauri app version')
+            const pubkey = fs.readFileSync('src-tauri/updater.pub', 'utf8').trim()
+            if (!pubkey) throw Error('Missing public key')
+            fs.writeFileSync('src-tauri/tauri.release.conf.json', JSON.stringify({
+              build: { beforeBuildCommand: null },
+              bundle: { createUpdaterArtifacts: true },
+              plugins: { updater: {
+                pubkey, requireSignedVersion: true,
+                endpoints: ['https://github.com/' + GITHUB_REPOSITORY + '/releases/latest/download/latest.json']
+              }}
+            }))
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev patchelf xdg-utils libfuse2
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: cargo test --locked --manifest-path crates/discovery/Cargo.toml
+      - run: cargo test --locked --manifest-path crates/twitch/Cargo.toml
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Build packages and sign updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node node_modules/@tauri-apps/cli/tauri.js build --ci --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
+      - name: Stage only this target's installers and signature
+        uses: actions/github-script@v8
+        env:
+          TARGET: ${{ matrix.target }}
+        with:
+          script: |
+            const fs = require('node:fs')
+            const { TARGET, GITHUB_REF_NAME } = process.env
+            const mac = TARGET.startsWith('darwin-')
+            const arch = mac ? TARGET.slice(7) + '-apple-darwin/' : ''
+            const root = 'src-tauri/target/' + arch + 'release/bundle/'
+            const output = 'staged/RandomTTV_' + GITHUB_REF_NAME.slice(1) + '_' + TARGET
+            fs.mkdirSync('staged')
+            function stage(folder, ext, signed) {
+              const directory = root + folder + '/'
+              const files = fs.readdirSync(directory).filter(file => file.endsWith(ext))
+              if (files.length !== 1) throw Error('Expected one ' + ext + ' in ' + directory)
+              const source = directory + files[0]
+              fs.copyFileSync(source, output + ext)
+              if (signed) fs.copyFileSync(source + '.sig', output + ext + '.sig')
+            }
+            if (mac) {
+              stage('dmg', '.dmg', false)
+              stage('macos', '.app.tar.gz', true)
+            } else if (TARGET === 'windows-x86_64') {
+              stage('nsis', '-setup.exe', true)
+            } else {
+              stage('appimage', '.AppImage', true)
+            }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-${{ matrix.target }}
+          path: staged/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: signed-*
+          merge-multiple: true
+          path: packages
+      - name: Check all four updates and upload one draft feed
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('node:fs')
+            const { createHash } = require('node:crypto')
+            const { GITHUB_REF_NAME: tag, GITHUB_REPOSITORY: repository } = process.env
+            const version = tag.slice(1)
+            const targets = {
+              'windows-x86_64': '-setup.exe', 'linux-x86_64': '.AppImage',
+              'darwin-aarch64': '.app.tar.gz', 'darwin-x86_64': '.app.tar.gz'
+            }
+            const files = new Map()
+            const platforms = {}
+            for (const [target, ext] of Object.entries(targets)) {
+              const base = 'RandomTTV_' + version + '_' + target
+              const name = base + ext
+              const names = [name, name + '.sig']
+              if (target.startsWith('darwin-')) names.push(base + '.dmg')
+              for (const file of names) {
+                const bytes = fs.readFileSync('packages/' + file)
+                if (!bytes.length) throw Error('Empty file ' + file)
+                files.set(file, bytes)
+              }
+              const signature = files.get(name + '.sig').toString().trim()
+              const comment = Buffer.from(signature, 'base64').toString().split('\n')[2]
+              if (!comment?.split('\t').includes('version:' + version)) throw Error('Wrong signed version for ' + target)
+              platforms[target] = { signature, url: 'https://github.com/' + repository + '/releases/download/' + tag + '/' + name }
+            }
+            const repos = github.rest.repos
+            const releases = await github.paginate(repos.listReleases, context.repo)
+            const release = releases.find(r => r.tag_name === tag) || (await repos.createRelease({
+              ...context.repo, tag_name: tag, name: 'RandomTTV ' + tag, draft: true, prerelease: false
+            })).data
+            if (!release.draft) throw Error('Refusing to change a published release')
+            // Draft browser URLs can use a temporary tag. Construct their final browser_download_url above.
+            files.set('latest.json', Buffer.from(JSON.stringify({ version, platforms }, null, 2)))
+            for (const [name, data] of files) {
+              const existing = release.assets.find(asset => asset.name === name)
+              const digest = 'sha256:' + createHash('sha256').update(data).digest('hex')
+              if (existing && existing.digest !== digest) throw Error('Review conflicting draft asset ' + name)
+              const asset = existing || (await repos.uploadReleaseAsset({
+                ...context.repo, release_id: release.id, name, data,
+                headers: { 'content-type': name === 'latest.json' ? 'application/json' : 'application/octet-stream' }
+              })).data
+              if (asset.state !== 'uploaded' || asset.digest !== digest || asset.name !== name)
+                throw Error('Upload verification failed for ' + name)
+            }

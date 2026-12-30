@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Twitch live video</title>
+    <style>
+      html,
+      body,
+      #player,
+      iframe {
+        display: block;
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        min-width: 400px;
+        min-height: 300px;
+        border: 0;
+        background: #000;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="player"></div>
+    <script type="module" src="/src/player.ts"></script>
+  </body>
+</html>

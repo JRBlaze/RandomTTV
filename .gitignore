@@ -1,0 +1,13 @@
+node_modules/
+dist/
+target/
+coverage/
+*.log
+*.key
+.env*
+src-tauri/gen/
+src-tauri/tauri.release.conf.json
+test-results/
+.DS_Store
+Rust_UI_UX_Master_Prompt.md
+outputs/

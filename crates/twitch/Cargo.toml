@@ -1,0 +1,19 @@
+[package]
+name = "randomttv-twitch"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "form", "query", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+tokio = { version = "1", features = ["macros", "net"] }
