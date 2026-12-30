@@ -290,6 +290,7 @@ function Workspace({ initial }: { initial: Preferences }) {
           schedule();
           return;
         }
+        player.afterApproval.current = true;
         identify(result);
         pending(undefined);
         authFail("");
@@ -319,6 +320,7 @@ function Workspace({ initial }: { initial: Preferences }) {
       await connect();
       return;
     }
+    queued.current = null;
     const task = new AbortController();
     current.current = task;
     searching(true);
@@ -339,12 +341,12 @@ function Workspace({ initial }: { initial: Preferences }) {
     }
   }
   useEffect(() => {
-    if (account && queued.current) {
+    if (account && queued.current && !player.waiting) {
       const direction = queued.current;
       queued.current = null;
       void select(direction);
     }
-  }, [account]);
+  }, [account, player.waiting]);
 
   useEffect(() => {
     function keyboard(e: KeyboardEvent) {

@@ -11,6 +11,9 @@ export function usePlayerProfile(
   const [issue, report] = useState("");
   const [later, defer] = useState(false);
   const [opening, busy] = useState(false);
+  // Only a new device approval may launch Twitch. Restoring a saved
+  // connection, returning focus and polling must never reopen a closed window.
+  const afterApproval = useRef(false);
   const previous = useRef<PlayerSession | undefined>(undefined);
   const pending = useRef<AbortController | undefined>(undefined);
   const refresh = useCallback(
@@ -24,12 +27,20 @@ export function usePlayerProfile(
       pending.current = task;
       if (signIn) busy(true);
       try {
-        const next = await request(
+        let next = await request(
           signIn ? "playerSignIn" : "playerSession",
           undefined,
           task.signal,
         );
         if (task.signal.aborted) return;
+        if (afterApproval.current) {
+          afterApproval.current = false;
+          if (!next.active && !next.open && !signIn) {
+            busy(true);
+            next = await request("playerSignIn", undefined, task.signal);
+            if (task.signal.aborted) return;
+          }
+        }
         const last = previous.current;
         if (
           last &&
@@ -42,7 +53,10 @@ export function usePlayerProfile(
         show(next);
         report("");
       } catch (e) {
-        if (!task.signal.aborted) report(message(e));
+        if (!task.signal.aborted) {
+          afterApproval.current = false;
+          report(message(e));
+        }
       } finally {
         if (pending.current === task) {
           pending.current = undefined;
@@ -64,6 +78,7 @@ export function usePlayerProfile(
     inspect();
     window.addEventListener("focus", inspect);
     return () => {
+      afterApproval.current = false;
       pending.current?.abort();
       pending.current = undefined;
       window.removeEventListener("focus", inspect);
@@ -102,6 +117,8 @@ export function usePlayerProfile(
             : "Checking the player profile…");
 
   return {
+    afterApproval,
+    waiting: !issue && (!profile || profile.open),
     prompt:
       login &&
       !later &&

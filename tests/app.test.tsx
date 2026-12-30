@@ -210,7 +210,12 @@ it("holds a channel change through sign-in, retries activation, then picks exact
   expect(requests("poll")).toHaveLength(1);
   expect(requests("pick")).toHaveLength(0);
   actions.poll = { ...account, persistent: false };
+  actions.playerSignIn = { active: false, login: null, open: true };
   await advance(1000);
+  expect(requests("playerSignIn")).toHaveLength(1);
+  expect(requests("pick")).toHaveLength(0);
+  actions.playerSession = { active: true, login: "alice", open: false };
+  await advance(2000);
   expect(requests("pick")).toEqual([
     { action: "pick", ids: ["74"], maximum: 100, direction: "down" },
   ]);
@@ -247,8 +252,10 @@ it("handles failed session restore, reset and sign-in, with no stale queued shuf
   expect(screen.getByText("Sign-in declined")).toBeTruthy();
   expect(screen.queryByText(device.userCode)).toBeNull();
   actions.poll = account;
+  actions.playerSignIn = rejected("Window unavailable");
   await press("Connect Twitch");
   await advance(1000);
+  expect(screen.getByText("Window unavailable")).toBeTruthy();
   expect(screen.getByText("Ready to shuffle")).toBeTruthy();
   expect(requests("pick")).toHaveLength(0);
 });
@@ -575,6 +582,67 @@ it("reloads the same channel when Twitch signs in, retains volume and reports mi
   expect(screen.getByTitle("Twitch video player")).not.toBe(replacement);
   expect(requests("pick")).toHaveLength(1);
   expect(screen.queryByText(/profile shows/)).toBeNull();
+});
+
+it.each([
+  { active: true, login: "alice", open: false },
+  { active: true, login: "bob", open: false },
+  { active: false, login: null, open: true },
+])(
+  "reuses an existing player session or window after approval %o",
+  async (profile) => {
+    Object.assign(actions, {
+      restore: null,
+      begin: device,
+      poll: account,
+      playerSession: profile,
+    });
+    await start();
+    await press("Connect Twitch");
+    await advance(1000);
+    expect(requests("playerSession")).toHaveLength(1);
+    expect(requests("playerSignIn")).toHaveLength(0);
+    if (profile.login === "bob")
+      expect(screen.getByText(/profile shows bob/)).toBeTruthy();
+  },
+);
+
+it("allows closing the automatic window without reopening or repeating a queued shuffle", async () => {
+  Object.assign(actions, {
+    restore: null,
+    begin: device,
+    poll: account,
+    playerSignIn: { active: false, login: null, open: true },
+  });
+  await start();
+  await press("Shuffle");
+  await advance(1000);
+  expect(button("Return to Twitch")).toBeTruthy();
+  await advance(2000);
+  await act(async () => {
+    fireEvent.focus(window);
+  });
+  expect(requests("playerSignIn")).toHaveLength(1);
+  expect(requests("pick")).toHaveLength(1);
+  expect(button("Sign in to player")).toBeTruthy();
+});
+
+it("ignores automatic sign-in completion after disconnect", async () => {
+  const slow = deferred();
+  Object.assign(actions, {
+    restore: null,
+    begin: device,
+    poll: account,
+    playerSignIn: slow.run,
+  });
+  await start();
+  await press("Shuffle");
+  await advance(1000);
+  await press("Settings");
+  await press("Disconnect");
+  await slow.finish({ active: true, login: "alice", open: true });
+  expect(requests("pick")).toHaveLength(0);
+  expect(button("Connect Twitch")).toBeTruthy();
 });
 
 it("prioritizes player sign-in over an in-flight focus check", async () => {
